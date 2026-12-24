@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const updateWhereMock = vi.fn();
 const selectWhereMock = vi.fn();
 const startMock = vi.fn();
+const queueTranscriptionMock = vi.fn();
 
 const dbMock = vi.fn(() => ({
 	update: vi.fn(() => ({
@@ -27,6 +28,10 @@ vi.mock("workflow/api", () => ({
 	start: startMock,
 }));
 
+vi.mock("@/lib/queue-video-transcription", () => ({
+	queueVideoTranscription: queueTranscriptionMock,
+}));
+
 vi.mock("@/workflows/process-video", () => ({
 	processVideoWorkflow: Symbol("processVideoWorkflow"),
 }));
@@ -34,6 +39,7 @@ vi.mock("@/workflows/process-video", () => ({
 describe("video processing starts", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		queueTranscriptionMock.mockResolvedValue({ success: true, message: "ok" });
 	});
 
 	it("does not start a duplicate workflow when processing is already running", async () => {
@@ -85,6 +91,32 @@ describe("video processing starts", () => {
 		).resolves.toBe("started");
 
 		expect(startMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("queues transcription of the raw upload without waiting for processing", async () => {
+		updateWhereMock.mockResolvedValueOnce({ affectedRows: 1 });
+		startMock.mockResolvedValueOnce(undefined);
+		queueTranscriptionMock.mockRejectedValueOnce(new Error("queue down"));
+
+		const { startVideoProcessingWorkflow } = await import(
+			"@/lib/video-processing"
+		);
+
+		await expect(
+			startVideoProcessingWorkflow({
+				videoId: "video-123" as never,
+				userId: "user-123",
+				rawFileKey: "user-123/video-123/raw-upload.webm",
+				bucketId: null,
+				processingMessage: "Starting video processing...",
+				startFailureMessage: "Video processing could not start.",
+			}),
+		).resolves.toBe("started");
+
+		expect(queueTranscriptionMock).toHaveBeenCalledWith("video-123", {
+			earlyRawFileKey: "user-123/video-123/raw-upload.webm",
+		});
+		expect(updateWhereMock).toHaveBeenCalledTimes(1);
 	});
 
 	it("starts the workflow when mysql returns affectedRows in the first tuple slot", async () => {

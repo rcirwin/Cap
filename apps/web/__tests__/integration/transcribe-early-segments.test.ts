@@ -188,7 +188,7 @@ const manifest = {
 	is_complete: true,
 };
 
-describe("transcribeVideoWorkflow earlyFromSegments", () => {
+describe("transcribeVideoWorkflow early transcription", () => {
 	beforeEach(async () => {
 		mocks.updates.length = 0;
 		state.editRows = [];
@@ -363,6 +363,65 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		expect(mocks.transcribe).not.toHaveBeenCalled();
 		expect(mocks.updates).toContainEqual({ transcriptionStatus: "NO_AUDIO" });
 		expect(mocks.updates).not.toContainEqual({ transcriptionStatus: "ERROR" });
+	});
+
+	it("transcribes the raw upload before result.mp4 exists", async () => {
+		videoRow.source = { type: "webMP4" };
+		videoRow.duration = 9;
+
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		const result = await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: true,
+			earlyRawFileKey: "user-456/video-123/raw-upload.webm",
+		});
+
+		expect(result.message).toBe("Transcription completed successfully");
+		expect(mocks.getInternalSignedObjectUrl.mock.calls[0]?.[0]).toBe(
+			"user-456/video-123/raw-upload.webm",
+		);
+		expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
+		expect(mocks.startAiGeneration).toHaveBeenCalledWith(
+			"video-123",
+			"user-456",
+		);
+
+		const { parseEditTranscript } = await import("@/lib/edit-transcript");
+		const { decryptEditTranscriptObject } = await import(
+			"@/lib/edit-transcript-storage"
+		);
+		const write = mocks.putObject.mock.calls.find(
+			(call) => call[0] === "user-456/video-123/transcription.edit.v3.json",
+		);
+		const stored = parseEditTranscript(
+			decryptEditTranscriptObject(
+				write?.[1] as string,
+				"user-456",
+				"video-123",
+			) ?? "",
+		);
+		expect(stored?.durationMs).toBe(4000);
+	});
+
+	it("defers to the normal path when early raw transcription fails", async () => {
+		videoRow.source = { type: "webMP4" };
+		mocks.transcribe.mockRejectedValue(new Error("provider unavailable"));
+
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		const result = await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: true,
+			earlyRawFileKey: "user-456/video-123/raw-upload.webm",
+		});
+
+		expect(result.message).toContain("deferred");
+		expect(mocks.updates).toContainEqual({ transcriptionStatus: null });
+		expect(mocks.updates).not.toContainEqual({ transcriptionStatus: "ERROR" });
+		expect(mocks.startWorkflow.mock.calls[0]?.[1]).toEqual([
+			{ videoId: "video-123", userId: "user-456", aiGenerationEnabled: true },
+		]);
 	});
 
 	it("falls back to segment audio in the normal path when no muxed source exists", async () => {

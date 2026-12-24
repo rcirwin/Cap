@@ -20,6 +20,13 @@ export type TranscribeVideoOptions = {
 	 * post-mux queue if that isn't possible.
 	 */
 	earlyFromSegments?: boolean;
+	/**
+	 * The raw browser recording is fully uploaded but its conversion to
+	 * result.mp4 has not finished. Skips the active-upload guard and
+	 * transcribes from this object, deferring back to the normal
+	 * post-conversion queue on failure.
+	 */
+	earlyRawFileKey?: string;
 };
 
 const TRANSCRIPTION_ALREADY_HANDLED_MESSAGE =
@@ -144,7 +151,7 @@ export async function transcribeVideo(
 		}
 	}
 
-	if (!options.earlyFromSegments) {
+	if (!options.earlyFromSegments && !options.earlyRawFileKey) {
 		const upload = await db()
 			.select({ phase: videoUploads.phase })
 			.from(videoUploads)
@@ -186,6 +193,9 @@ export async function transcribeVideo(
 				userId,
 				aiGenerationEnabled,
 				...(options.earlyFromSegments ? { earlyFromSegments: true } : {}),
+				...(options.earlyRawFileKey
+					? { earlyRawFileKey: options.earlyRawFileKey }
+					: {}),
 			},
 		]);
 

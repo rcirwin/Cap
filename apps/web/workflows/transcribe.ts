@@ -63,6 +63,12 @@ interface TranscribeWorkflowPayload {
 	 * back to the normal post-mux queue if that isn't possible.
 	 */
 	earlyFromSegments?: boolean;
+	/**
+	 * The raw browser recording is fully uploaded but still being converted to
+	 * result.mp4; transcribe its audio now and defer back to the normal
+	 * post-conversion queue if that fails.
+	 */
+	earlyRawFileKey?: string;
 }
 
 interface VideoData {
@@ -147,6 +153,17 @@ export async function transcribeVideoWorkflow(
 			if (videoDurationMs <= 0 && (segments.durationMs ?? 0) > 0) {
 				videoDurationMs = segments.durationMs ?? 0;
 			}
+		} else if (payload.earlyRawFileKey) {
+			const extracted = await extractAudioWithDuration(
+				videoId,
+				userId,
+				videoData.video,
+				payload.earlyRawFileKey,
+			);
+			audioUrl = extracted?.audioUrl ?? null;
+			// The row still holds the recorder's own estimate; transcript editing
+			// requires a duration that matches the converted file.
+			videoDurationMs = extracted?.durationMs ?? 0;
 		} else {
 			audioUrl = await extractAudio(videoId, userId, videoData.video);
 		}
@@ -179,6 +196,18 @@ export async function transcribeVideoWorkflow(
 			return {
 				success: true,
 				message: "Video has no spoken audio - skipped transcription",
+			};
+		}
+
+		if (payload.earlyRawFileKey) {
+			await cleanupTempAudio(videoId, userId, videoData.video);
+			await deferEarlyTranscription(videoId);
+			await requeueAfterEarlyDefer(videoId, userId, aiGenerationEnabled);
+			return {
+				success: true,
+				message: `Early transcription deferred: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
 			};
 		}
 
@@ -504,6 +533,39 @@ async function extractAudio(
 ): Promise<string | null> {
 	"use step";
 
+	const extracted = await extractAudioImpl(
+		videoId,
+		userId,
+		video,
+		tempAudioFilename,
+		sourceKeyOverride,
+	);
+	return extracted?.audioUrl ?? null;
+}
+
+async function extractAudioWithDuration(
+	videoId: string,
+	userId: string,
+	video: typeof videos.$inferSelect,
+	sourceKey: string,
+): Promise<ExtractedAudio | null> {
+	"use step";
+
+	return extractAudioImpl(videoId, userId, video, "audio-temp.mp3", sourceKey);
+}
+
+interface ExtractedAudio {
+	audioUrl: string;
+	durationMs: number | null;
+}
+
+async function extractAudioImpl(
+	videoId: string,
+	userId: string,
+	video: typeof videos.$inferSelect,
+	tempAudioFilename: string,
+	sourceKeyOverride?: string,
+): Promise<ExtractedAudio | null> {
 	const [bucket] = await Storage.getAccessForVideo(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
@@ -531,7 +593,12 @@ async function extractAudio(
 				video,
 				tempAudioFilename,
 			);
-			if (segments.status === "ok") return segments.audioUrl;
+			if (segments.status === "ok") {
+				return {
+					audioUrl: segments.audioUrl,
+					durationMs: segments.durationMs,
+				};
+			}
 			if (segments.status === "no-audio") return null;
 			console.warn(
 				`[transcribe] Segments audio fallback unavailable for ${videoId}: ${segments.reason}`,
@@ -547,6 +614,7 @@ async function extractAudio(
 
 	let hasAudio: boolean;
 	let audioBuffer: Buffer;
+	let durationMs: number | null = null;
 
 	if (useMediaServer) {
 		try {
@@ -555,6 +623,9 @@ async function extractAudio(
 				`[transcribe] Probe result for ${videoId}: audioCodec=${probe.audioCodec}, videoCodec=${probe.videoCodec}, duration=${probe.duration}, audioChannels=${probe.audioChannels}, sampleRate=${probe.sampleRate}`,
 			);
 			hasAudio = probe.audioCodec !== null;
+			if (Number.isFinite(probe.duration) && probe.duration > 0) {
+				durationMs = Math.round(probe.duration * 1000);
+			}
 		} catch (probeError) {
 			console.error(
 				`[transcribe] Probe failed for ${videoId}, falling back to audio check:`,
@@ -608,7 +679,7 @@ async function extractAudio(
 		.getInternalSignedObjectUrl(audioKey)
 		.pipe(runWorkflowPromise);
 
-	return audioSignedUrl;
+	return { audioUrl: audioSignedUrl, durationMs };
 }
 
 async function resolveVideoSourceUrl(

@@ -3,6 +3,7 @@ import { videoUploads } from "@cap/database/schema";
 import type { S3Bucket, Video } from "@cap/web-domain";
 import { and, eq, ne } from "drizzle-orm";
 import { start } from "workflow/api";
+import { queueVideoTranscription } from "@/lib/queue-video-transcription";
 import { processVideoWorkflow } from "@/workflows/process-video";
 
 export type VideoProcessingStartStatus =
@@ -140,7 +141,6 @@ export async function startVideoProcessingWorkflow({
 				bucketId: bucketId as S3Bucket.S3BucketId | null,
 			},
 		]);
-		return "started";
 	} catch (error) {
 		const normalizedError =
 			error instanceof Error
@@ -153,4 +153,23 @@ export async function startVideoProcessingWorkflow({
 		);
 		throw normalizedError;
 	}
+
+	try {
+		const result = await queueVideoTranscription(videoId, {
+			earlyRawFileKey: rawFileKey,
+		});
+		if (!result.success) {
+			console.warn("[video-processing] Early transcription not queued", {
+				videoId,
+				message: result.message,
+			});
+		}
+	} catch (error) {
+		console.warn("[video-processing] Early transcription not queued", {
+			videoId,
+			error,
+		});
+	}
+
+	return "started";
 }

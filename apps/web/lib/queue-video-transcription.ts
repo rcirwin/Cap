@@ -36,11 +36,13 @@ export function shouldQueueTranscriptionAfterMultipartComplete(
 
 export async function queueVideoTranscription(
 	videoId: Video.VideoId,
+	options: { earlyRawFileKey?: string } = {},
 ): Promise<QueueVideoTranscriptionResult> {
 	const [owner] = await db()
 		.select({
 			id: videos.ownerId,
 			isScreenshot: videos.isScreenshot,
+			source: videos.source,
 			stripeSubscriptionStatus: users.stripeSubscriptionStatus,
 			thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
 		})
@@ -55,9 +57,17 @@ export async function queueVideoTranscription(
 		return { success: true, message: "Screenshot does not need transcription" };
 	}
 
-	return transcribeVideo(
-		videoId,
-		owner.id,
-		isAiGenerationEnabledForUser(owner),
-	);
+	const aiGenerationEnabled = isAiGenerationEnabledForUser(owner);
+	if (!options.earlyRawFileKey) {
+		return transcribeVideo(videoId, owner.id, aiGenerationEnabled);
+	}
+	if (owner.source.type !== "webMP4") {
+		return {
+			success: true,
+			message: "Video source is transcribed after processing",
+		};
+	}
+	return transcribeVideo(videoId, owner.id, aiGenerationEnabled, {
+		earlyRawFileKey: options.earlyRawFileKey,
+	});
 }

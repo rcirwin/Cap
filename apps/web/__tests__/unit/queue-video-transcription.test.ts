@@ -79,6 +79,32 @@ describe("queueVideoTranscription", () => {
 		});
 	});
 
+	it.each([
+		["webMP4", true],
+		["desktopMP4", false],
+	])("handles early raw transcription for %s sources", async (type, queued) => {
+		mockDb.mockReturnValue(
+			makeSelectChain([
+				{ id: "user-1", isScreenshot: false, source: { type } },
+			]),
+		);
+
+		await queueVideoTranscription("video-1" as Video.VideoId, {
+			earlyRawFileKey: "user-1/video-1/raw-upload.webm",
+		});
+
+		if (queued) {
+			expect(mockTranscribeVideo).toHaveBeenCalledWith(
+				"video-1",
+				"user-1",
+				true,
+				{ earlyRawFileKey: "user-1/video-1/raw-upload.webm" },
+			);
+		} else {
+			expect(mockTranscribeVideo).not.toHaveBeenCalled();
+		}
+	});
+
 	it("does not queue transcription for screenshots", async () => {
 		mockDb.mockReturnValue(
 			makeSelectChain([
